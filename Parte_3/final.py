@@ -1,382 +1,544 @@
+from platform import node
 import ply.lex as lex
 import ply.yacc as yacc
 import ast as py_ast 
 import sys
 
+# ==========================================
 # 1. ANÁLISE LÉXICA (Tokens)
+# ==========================================
+
 tokens = (
-    'NUMBER', 'ID',          # Números e Identificadores (nomes de variáveis/funções)
-    'LPAREN', 'RPAREN',      # Parênteses Esquerdo ( e Direito )
-    'PLUS', 'MINUS', 'TIMES', 'DIV', # Operadores Matemáticos (+, -, *, /)
-    'GT', 'LT', 'EQ',        # Operadores de Comparação (>, <, =)
-    'DEFUN', 'IF', 'CONS'    # Palavras-chave da linguagem Lisp
+    'IF', 'DEFUN', 'PRINT', 'READ',          # I/O e Controle
+    'CAR', 'CDR', 'CONS', 'LIST',            # Listas
+    'ISNULL', 'NOT', 'AND', 'OR',            # Lógica
+    'EQ', 'NE', 'LT', 'LE', 'GT', 'GE',      # Comparação
+    'PLUS', 'MINUS', 'TIMES', 'DIVIDE', 'MOD', # Aritmética
+    'LPAREN', 'RPAREN',                      # Delimitadores
+    'NUM', 'ID', 'STRING', 'NIL', 'TRUE'     # Tipos de Dados
 )
 
-# Expressões Regulares (Regex) para identificar símbolos simples.
 t_LPAREN  = r'\('
 t_RPAREN  = r'\)'
-t_PLUS    = r'\+'
-t_MINUS   = r'-'
-t_TIMES   = r'\*'
-t_DIV     = r'/'
-t_GT      = r'>'
-t_LT      = r'<'
-t_EQ      = r'='
-t_ignore  = ' \t\n' # Ignora espaços, tabs e novas linhas
+t_ignore  = ' \t\n'
 
-# Função para identificar Identificadores (ID) e palavras reservadas.
-def t_ID(t):
-    r'[a-zA-Z_][a-zA-Z0-9_]*'
-    # Verifica se o ID é uma palavra reservada e muda o tipo do token
-    if t.value == 'defun': t.type = 'DEFUN'
-    elif t.value == 'if': t.type = 'IF'
-    elif t.value == 'cons': t.type = 'CONS'
+# Tratamento de Strings "texto"
+def t_STRING(t):
+    r'\"([^\\\n]|(\\.))*?\"'
+    t.value = t.value[1:-1] # Remove as aspas
     return t
 
-# Função para identificar Números inteiros.
-def t_NUMBER(t):
+# Ignora comentários (começando com ;)
+def t_ignore_COMMENT(t):
+    r';.*'
+    pass
+
+def t_ID(t):
+    r'[a-zA-Z_+\-*/=<>\?][a-zA-Z0-9_+\-*/=<>\?%]*' # Aceita hífens e interrogações (ex: null?)
+    reserved = {
+        'defun': 'DEFUN',
+        'print': 'PRINT', 
+        'read': 'READ',
+        'null?': 'ISNULL', 
+        'not': 'NOT', 
+        'and': 'AND', 
+        'or': 'OR',
+        'eq': 'EQ',
+        'nil': 'NIL', 
+        't': 'TRUE'
+    }
+    t.type = reserved.get(t.value, 'ID')
+    return t
+
+def t_NUM(t):
     r'\d+'
     t.value = int(t.value)
     return t
 
-# Função para tratar erros léxicos (caracteres não reconhecidos).
 def t_error(t):
-    print(f"Caractere ilegal '{t.value[0]}'")
+    print(f"Erro Léxico: Caractere ilegal '{t.value[0]}'")
     t.lexer.skip(1)
 
-# Função auxiliar para rodar o lexer (cria a lista de tokens).
 def run_lexer(code):
     lexer = lex.lex()
     lexer.input(code)
-    token_list = []
-    while True:
-        tok = lexer.token()
-        if not tok: break
-        token_list.append(tok)
-    return token_list
+    return [tok for tok in lexer]
 
 # 2. ANÁLISE SINTÁTICA (Parser)
-# Classes para representar os nós da Árvore Sintática Abstrata (AST).
+
+
 class ASTNode: pass
 
-class Number(ASTNode): # Nó para números
+class Number(ASTNode):
     def __init__(self, val): self.val = val
     def __repr__(self): return str(self.val)
 
-class Symbol(ASTNode): # Nó para símbolos (variáveis, nomes de função)
+class String(ASTNode):
+    def __init__(self, val): self.val = val
+    def __repr__(self): return f'"{self.val}"'
+
+class Symbol(ASTNode):
     def __init__(self, name): self.name = name
     def __repr__(self): return self.name
 
-class List(ASTNode): # Nó para listas Lisp: ( elemento1 elemento2 ... )
+class List(ASTNode):
     def __init__(self, elements): self.elements = elements
     def __repr__(self): return f"({', '.join(map(str, self.elements))})"
 
-# O programa é uma lista de expressões.
+class Nil(ASTNode):
+    def __repr__(self): return "nil"
+
 def p_program(p):
     '''program : expr_list'''
     p[0] = p[1]
 
-# Lista de expressões (pode ter várias expressões em sequência).
 def p_expr_list(p):
     '''expr_list : expr expr_list
                  | expr'''
     if len(p) == 3: p[0] = [p[1]] + p[2]
     else: p[0] = [p[1]]
 
-# Definição de "átomo" (unidade básica): número, ID ou palavra reservada.
-def p_expr_atom(p):
-    '''expr : NUMBER
-            | ID
-            | DEFUN
-            | IF
-            | CONS
-            | GT
-            | LT
-            | EQ
-            | PLUS
-            | MINUS
-            | TIMES
-            | DIV'''
-    if isinstance(p[1], int):
-        p[0] = Number(p[1])
-    else:
-        p[0] = Symbol(p[1])
+def p_expr_defun(p):
+    '''expr : LPAREN DEFUN ID LPAREN params RPAREN expr RPAREN'''
+    p[0] = DefunNode(p[3], p[5], p[7])
 
-# Definição da estrutura de lista Lisp
+def p_params_multiple(p):
+    '''params : params ID'''
+    p[0] = p[1] + [p[2]]
+
+def p_params_single(p):
+    '''params : ID'''
+    p[0] = [p[1]]
+
+def p_params_empty(p):
+    '''params :'''
+    p[0] = []
+
+def p_expr_atom(p):
+    '''expr : NUM
+            | STRING
+            | ID
+            | NIL
+            | TRUE
+            | ISNULL
+            | EQ'''
+    if isinstance(p[1], int): p[0] = Number(p[1])
+    elif isinstance(p[1], str) and p.slice[1].type == 'STRING': p[0] = String(p[1])
+    elif p.slice[1].type == 'NIL': p[0] = Nil()
+    elif p.slice[1].type == 'TRUE': p[0] = Symbol('t')
+    elif p.slice[1].type == 'ISNULL': p[0] = Symbol('null?')
+    elif p.slice[1].type == 'EQ': p[0] = Symbol('eq')
+    else: p[0] = Symbol(p[1])
+
 def p_expr_list_struct(p):
     '''expr : LPAREN elements RPAREN'''
     p[0] = List(p[2])
 
-# Elementos dentro de uma lista (pode ser vazio).
 def p_elements(p):
     '''elements : expr elements
                 | empty'''
     if len(p) == 3: p[0] = [p[1]] + p[2]
     else: p[0] = []
 
-# Regra para vazio (epsilon).
 def p_empty(p):
     'empty :'
     pass
 
 def p_error(p):
-    if p:
-        print(f"Erro de sintaxe no token '{p.value}' (tipo: {p.type})")
-    else:
-        print("Erro de sintaxe: Fim de arquivo inesperado")
+    if p: print(f"Erro de Sintaxe no token '{p.value}'")
+    else: print("Erro de Sintaxe: Fim inesperado")
 
-# Função auxiliar para rodar o parser.
 def run_parser(code):
     lexer = lex.lex()
     parser = yacc.yacc()
     return parser.parse(code)
 
-# 3. GERAÇÃO DE CÓDIGO INTERMEDIÁRIO (IR)
-# Transforma a Árvore (AST) em uma lista linear de instruções simples (Tuplas).
+class DefunNode(ASTNode):
+    def __init__(self, name, params, body):
+        self.name = name
+        self.params = params
+        self.body = body
+
+# 3. GERAÇÃO DE CÓDIGO (Compilador)
+
 class CodeGenerator:
     def __init__(self):
-        self.code = []          # Vetor que armazenará as instruções finais
-        self.label_counter = 0  # Contador para gerar rótulos únicos (L1, L2...)
+        self.code = []
+        self.label_counter = 0
 
-    # Cria um novo rótulo (Label) para saltos (GOTO).
     def new_label(self):
         self.label_counter += 1
         return f"L{self.label_counter}"
 
-    # Adiciona uma instrução (tupla) ao vetor de código.
     def emit(self, op, arg=None):
         self.code.append((op, arg))
 
-    # Função principal que percorre a árvore (Visitor Pattern).
     def visit(self, node):
-        # Se for número, gera instrução para empilhar.
-        if isinstance(node, Number):
-            self.emit('PUSH', node.val)
-        
-        # Se for símbolo (variável), gera instrução para carregar da memória.
+        if isinstance(node, DefunNode):
+            self.emit('FUNC_START', node.name)
+            for param in reversed(node.params):
+                self.emit('STORE_ARG', param)
+            self.visit(node.body)
+            self.emit('RET')
+            return
+
+        if isinstance(node, Number): self.emit('PUSH', node.val)
+        elif isinstance(node, String): self.emit('PUSH', node.val)
+        elif isinstance(node, Nil): self.emit('PUSH_NIL')
         elif isinstance(node, Symbol):
-            self.emit('LOAD', node.name)
+            if node.name == 't': self.emit('PUSH', 1)
+            else: self.emit('LOAD', node.name)
         
-        # Se for uma lista, analisa o primeiro elemento (Operador).
         elif isinstance(node, List):
-            if not node.elements: # Lista vazia ()
+            if not node.elements:
                 self.emit('PUSH_NIL')
                 return
 
-            op = node.elements[0] # O primeiro item é a operação (ex: if, +, defun)
-            args = node.elements[1:] # O resto são os argumentos
+            op_node = node.elements[0]
+            args = node.elements[1:]
+            op_name = op_node.name if isinstance(op_node, Symbol) else None
 
-            #TRADUÇÃO DO IF
-            if isinstance(op, Symbol) and op.name == 'if':
-                cond, then_block, else_block = args[0], args[1], args[2]
-                label_else = self.new_label()
-                label_end = self.new_label()
+            # --- ESTRUTURAS DE CONTROLE ---
+            if op_name == 'if':
+                cond, then_b, else_b = args[0], args[1], args[2]
+                lbl_else, lbl_end = self.new_label(), self.new_label()
+                self.visit(cond)
+                self.emit('JMP_FALSE', lbl_else)
+                self.visit(then_b)
+                self.emit('JMP', lbl_end)
+                self.emit('LABEL', lbl_else)
+                self.visit(else_b)
+                self.emit('LABEL', lbl_end)
 
-                self.visit(cond)               # Gera código da condição
-                self.emit('JMP_FALSE', label_else) # Se falso, pula para o else
-                
-                self.visit(then_block)         # Gera código do bloco "então"
-                self.emit('JMP', label_end)    # Pula para o fim
-                
-                self.emit('LABEL', label_else) # Marca onde começa o else
-                self.visit(else_block)         # Gera código do bloco "senão"
-                
-                self.emit('LABEL', label_end)  # Marca o fim do IF
-
-            # TRADUÇÃO DE FUNÇÃO (DEFUN)
-            elif isinstance(op, Symbol) and op.name == 'defun':
-                func_name = args[0].name 
+            elif op_name == 'defun':
+                func_name = args[0].name
                 func_args = args[1].elements
                 body = args[2]
-                
-                self.emit('FUNC_START', func_name) # Marca início da função
-                # Gera código para guardar os argumentos na memória
-                for arg in reversed(func_args):
-                    self.emit('STORE_ARG', arg.name)
-                
-                self.visit(body) # Gera código do corpo da função
-                self.emit('RET') # Gera instrução de retorno
 
-            # OPERAÇÃO DE LISTA (CONS)
-            elif isinstance(op, Symbol) and op.name == 'cons':
+                self.emit('FUNC_START', func_name)
+
+                for param in reversed(func_args):
+                    self.emit('STORE_ARG', param.name)
+                self.visit(body)
+                self.emit('RET')
+
+            # --- LÓGICA (Short-circuit) ---
+            elif op_name == 'and':
+                # (and A B) -> Se A falso, retorna A (falso). Se A verdadeiro, retorna B.
+                lbl_false = self.new_label()
+                self.visit(args[0])
+                self.emit('JMP_FALSE_KEEP', lbl_false) # Pula se falso, mas mantém valor na pilha
+                self.emit('POP') # Descarta o valor de A pois vamos calcular B
+                self.visit(args[1])
+                self.emit('LABEL', lbl_false)
+
+            elif op_name == 'or':
+                # (or A B) -> Se A verdadeiro, retorna A. Se falso, retorna B.
+                lbl_true = self.new_label()
+                self.visit(args[0])
+                self.emit('JMP_TRUE_KEEP', lbl_true)
+                self.emit('POP')
+                self.visit(args[1])
+                self.emit('LABEL', lbl_true)
+
+            elif op_name == 'eq':
                 self.visit(args[0])
                 self.visit(args[1])
-                self.emit('CONS')
+                self.emit('EQ')
 
-            # OPERAÇÕES MATEMÁTICAS E LÓGICAS
-            elif isinstance(op, Symbol) and op.name in ['+', '-', '*', '/', '>', '<', '=']:
-                for arg in args:
-                    self.visit(arg) # Visita/Empilha operandos
-                # Mapeia o símbolo para a instrução da VM correspondente
-                mapping = {'+':'ADD', '-':'SUB', '*':'MUL', '/':'DIV', '>':'GT', '<':'LT', '=':'EQ'}
-                self.emit(mapping[op.name])
+            
+            elif op_name == 'not':
+                self.visit(args[0])
+                self.emit('NOT')
 
-            # CHAMADA DE FUNÇÃO GENÉRICA
-            elif isinstance(op, Symbol):
-                for arg in args:
+            # --- FUNÇÕES NATIVAS ---
+            elif op_name == 'print':
+                self.visit(args[0]); self.emit('PRINT')
+            elif op_name == 'read':
+                self.emit('READ')
+            elif op_name == 'cons':
+                self.visit(args[1]); self.visit(args[0]); self.emit('CONS')
+            elif op_name == 'list':
+                # (list a b c) -> empilha c, b, a, depois empilha NIL, depois faz CONS 3 vezes
+                self.emit('PUSH_NIL')
+                for arg in args[::-1]:
                     self.visit(arg)
-                self.emit('CALL', op.name)
+                    self.emit('CONS')
+            elif op_name == 'car':
+                self.visit(args[0]); self.emit('CAR')
+            elif op_name == 'cdr':
+                self.visit(args[0]); self.emit('CDR')
+            elif op_name == 'null?':
+                self.visit(args[0]); self.emit('IS_NULL')
+            
+            # --- OPERADORES MATEMÁTICOS ---
+            # --- OPERADORES MATEMÁTICOS ---
+            elif op_name in ['+', '*']:
+                # operadores associativos n-ários
+                self.visit(args[0])
+                for arg in args[1:]:
+                    self.visit(arg)
+                    self.emit('ADD' if op_name == '+' else 'MUL')
 
-    # Função que inicia o processo de geração para toda a lista de nós da AST.
+            elif op_name in ['-', '/', '%', '=', '<', '>']:
+                # operadores binários
+                self.visit(args[0])
+                self.visit(args[1])
+                mapping = {
+                    '-':'SUB',
+                    '/':'DIV',
+                    '%':'MOD',
+                    '=':'EQ',
+                    '<':'LT',
+                    '>':'GT'
+                }
+                self.emit(mapping[op_name])
+
+
+            # --- CHAMADA DE FUNÇÃO GENÉRICA ---
+            elif isinstance(op_node, Symbol):
+                for arg in args: 
+                    self.visit(arg)
+                self.emit('CALL', op_name)
+
     def generate(self, ast_list):
+        end_label = self.new_label()
+
+        # Pula todas as funções
+        self.emit('JMP', end_label)
+
+        # Gera código das funções
         for node in ast_list:
-            self.visit(node)
-            # Verifica se não é definição de função para imprimir o resultado na tela.
-            if isinstance(node, List) and isinstance(node.elements[0], Symbol):
-                if node.elements[0].name != 'defun':
-                    self.emit('PRINT_TOP')
+            if isinstance(node, DefunNode):
+                self.visit(node)
+
+        # Marca início do programa real
+        self.emit('LABEL', end_label)
+
+        # Código principal
+        for node in ast_list:
+            if not isinstance(node, DefunNode):
+                self.visit(node)
+                self.emit('PRINT_TOP')
+
+        self.emit('HALT')
         return self.code
 
-    # Salva o código gerado em um arquivo de texto/binário.
-    def dump_to_file(self, filename="programa.bin"):
-        with open(filename, "w") as f:
-            for instr in self.code: f.write(f"{instr}\n")
-        print(f"[IO] Código intermediário salvo em: {filename}")
 
+        for node in ast_list:
+            if not isinstance(node, DefunNode):
+                self.visit(node)
+                self.emit('PRINT_TOP')
+
+        self.emit('HALT')
+        return self.code
+
+
+# ==========================================
 # 4. MÁQUINA VIRTUAL (VM)
-# Simula um computador com Pilha, Memória e Processador para executar o código
+# ==========================================
+
 class VirtualMachine:
     def __init__(self):
-        self.stack = []       # Pilha de Operandos (para cálculos)
-        self.memory = {}      # Memória de Dados (variáveis)
-        self.call_stack = []  # Pilha de Chamadas (para retorno de funções)
-        self.functions = {}   # Tabela de endereços das funções
-        self.pc = 0           # Program Counter (aponta a linha atual)
-
-    # Lê o arquivo gerado e faz uma pré-varredura para achar Labels e Funções.
-    def load_and_scan(self, filename):
-        code = []
-        labels = {}
-        try:
-            with open(filename, "r") as f:
-                raw_lines = [line.strip() for line in f if line.strip()]
-            
-            # 1ª Passada: Mapear Labels e Funções
-            for i, line in enumerate(raw_lines):
-                instr = py_ast.literal_eval(line) # Converte string para tupla
-                code.append(instr)
-                if instr[0] == 'LABEL':
-                    labels[instr[1]] = i
-                if instr[0] == 'FUNC_START':
-                    self.functions[instr[1]] = i 
-            return code, labels
-        except FileNotFoundError:
-            print("Arquivo não encontrado!"); return [], {}
-
-    # Loop principal de execução (Fetch-Decode-Execute).
-    def run(self, filename):
-        print("\n--- INICIANDO VM LISP ---")
-        self.code, self.labels = self.load_and_scan(filename)
+        self.stack = []
+        self.call_stack = []      
+        self.functions = {}       
+        self.frames = [{}] 
         self.pc = 0
-        
-        while self.pc < len(self.code):
-            op, arg = self.code[self.pc] # Busca instrução
-            
-            # OPERAÇÕES DE PILHA
-            if op == 'PUSH': self.stack.append(arg)
-            elif op == 'PUSH_NIL': self.stack.append([])
-            elif op == 'LOAD': self.stack.append(self.memory.get(arg, 0))
-            
-            # MATEMÁTICA
-            elif op == 'ADD': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a+b)
-            elif op == 'SUB': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a-b)
-            elif op == 'MUL': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a*b)
-            elif op == 'DIV': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a//b)
-            
-            # COMPARAÇÃO
-            elif op == 'GT': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(1 if a > b else 0)
-            elif op == 'LT': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(1 if a < b else 0)
-            
-            # LISTAS
-            elif op == 'CONS':
-                b = self.stack.pop() # Segundo elemento
-                a = self.stack.pop() # Primeiro elemento
-                self.stack.append([a, b]) # Cria lista [a, b]
+        self.code = []
+        self.labels = {}
+        self.in_call = False
 
-            # CONTROLE DE FLUXO (SALTOS)
-            elif op == 'JMP': 
-                self.pc = self.labels[arg]
-                continue # Pula direto para o label
-            elif op == 'JMP_FALSE':
-                cond = self.stack.pop()
-                if cond == 0: # Se for falso (0)
-                    self.pc = self.labels[arg] # Pula
+    def load_code(self, code_list):
+        self.code = code_list
+        self.labels = {}
+        for i, instr in enumerate(self.code):
+            if instr[0] == 'LABEL': self.labels[instr[1]] = i
+            if instr[0] == 'FUNC_START': self.functions[instr[1]] = i
+        self.pc = 0
+
+    def run(self):
+        while self.pc < len(self.code):
+            op, arg = self.code[self.pc]
+
+            '''print(
+                f"PC={self.pc}",
+                f"OP={op}",
+                f"ARG={arg}",
+                f"STACK={self.stack}",
+                f"CALL_STACK={self.call_stack}",
+                f"FRAMES={self.frames}"
+            ) '''
+
+            try:
+                # --- DADOS ---
+                if op == 'PUSH': self.stack.append(arg)
+                elif op == 'PUSH_NIL': self.stack.append(None)
+                elif op == 'POP': self.stack.pop()
+                elif op == 'LOAD':
+                    val = self.frames[-1].get(arg)
+                    if val is None and len(self.frames) > 1: val = self.frames[0].get(arg)
+                    self.stack.append(val if val is not None else 0)
+                elif op == 'STORE_ARG':
+                    self.frames[-1][arg] = self.stack.pop()
+
+                # --- ARITMÉTICA ---
+                elif op == 'ADD': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a+b)
+                elif op == 'SUB': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a-b)
+                elif op == 'MUL': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a*b)
+                elif op == 'DIV': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a//b)
+                elif op == 'MOD': b=self.stack.pop(); a=self.stack.pop(); self.stack.append(a%b)
+                elif op == 'GT':  b=self.stack.pop(); a=self.stack.pop(); self.stack.append(1 if a > b else 0)
+                elif op == 'LT':  b=self.stack.pop(); a=self.stack.pop(); self.stack.append(1 if a < b else 0)
+                elif op == 'EQ':  b=self.stack.pop(); a=self.stack.pop(); self.stack.append(1 if a == b else 0)
+                
+                # --- LÓGICA ---
+                elif op == 'NOT':
+                    val = self.stack.pop()
+                    self.stack.append(1 if (val is None or val == 0) else 0)
+
+                # --- LISTAS ---
+                elif op == 'CONS':
+                    car = self.stack.pop(); cdr = self.stack.pop()
+                    self.stack.append((car, cdr))
+                elif op == 'CAR':
+                    val = self.stack.pop()
+                    self.stack.append(val[0] if isinstance(val, tuple) else None)
+                elif op == 'CDR':
+                    val = self.stack.pop()
+                    self.stack.append(val[1] if isinstance(val, tuple) else None)
+                elif op == 'IS_NULL':
+                    val = self.stack.pop()
+                    self.stack.append(1 if val is None else 0)
+
+                # --- I/O ---
+                elif op == 'PRINT':
+                    val = self.stack.pop()
+                    print(f"=> {val}")
+                    self.stack.append(val)
+                elif op == 'READ':
+                    i = input("READ> ")
+                    try: self.stack.append(int(i))
+                    except: self.stack.append(i) # Salva como string se não for número
+
+                # --- FLUXO ---
+                elif op == 'JMP': self.pc = self.labels[arg]; continue
+                
+                # Jumps condicionais (Considere 0 e None como Falso)
+                elif op == 'JMP_FALSE':
+                    val = self.stack.pop()
+                    if val == 0 or val is None: self.pc = self.labels[arg]; continue
+                
+                elif op == 'JMP_FALSE_KEEP': # Espia o topo, se falso pula (sem desempilhar)
+                    val = self.stack[-1]
+                    if val == 0 or val is None: self.pc = self.labels[arg]; continue
+
+                elif op == 'JMP_TRUE_KEEP': # Espia o topo, se verdadeiro pula
+                    val = self.stack[-1]
+                    if not (val == 0 or val is None): self.pc = self.labels[arg]; continue
+
+                # --- FUNÇÕES ---
+                elif op == 'FUNC_START':
+                    pass
+
+                elif op == 'CALL':
+                    if arg not in self.functions: print(f"Erro: Função '{arg}' inexistente."); return
+                    self.call_stack.append(self.pc)
+                    self.frames.append({})
+                    self.in_call = True
+                    self.pc = self.functions[arg] + 1
                     continue
 
-            # FUNÇÕES
-            elif op == 'FUNC_START': 
-                # Se encontrar definição de função linearmente, pula o corpo dela.
-                while self.pc < len(self.code) and self.code[self.pc][0] != 'RET':
-                    self.pc += 1
-            
-            elif op == 'CALL':
-                if arg not in self.functions:
-                    print(f"[ERRO FATAL] Função '{arg}' não definida/encontrada.")
-                    return
-                self.call_stack.append(self.pc) # Salva onde voltar
-                self.pc = self.functions[arg]   # Pula para a função
-            
-            elif op == 'STORE_ARG':
-                val = self.stack.pop()
-                self.memory[arg] = val
+                elif op == 'RET':
+                    ret = self.stack.pop() if self.stack else None
+                    self.frames.pop()
+                    self.pc = self.call_stack.pop() + 1
+                    self.stack.append(ret)
+                    continue
 
-            elif op == 'RET':
-                if self.call_stack:
-                    self.pc = self.call_stack.pop() # Volta para quem chamou
-                else:
-                    pass
+
+                elif op == 'PRINT_TOP':
+                    if self.stack: print(f"RES: {lisp_str(self.stack.pop())}")
+
+                elif op == 'HALT': break
             
-            # SAÍDA
-            elif op == 'PRINT_TOP':
-                if self.stack: print(f">>> SAÍDA: {self.stack.pop()}")
+            except Exception as e:
+                print(f"Erro de Execução (VM): {e}"); break
+            
+            self.pc += 1
 
-            self.pc += 1 # Vai para a próxima instrução
-        print("--- FIM DA EXECUÇÃO ---")
+# ==========================================
+# 5. INPUT INTELIGENTE
+# ==========================================
 
-# MENU PRINCIPAL (Interface com o Usuário)
+def smart_input():
+    text = ""; balance = 0; first = True
+    while True:
+        try:
+            line = input("LISP> " if first else "....  ")
+        except: sys.exit(0)
+        
+        # Remove comentários para contagem
+        clean = line.split(';')[0]
+        balance += clean.count('(') - clean.count(')')
+        text += line + "\n"
+        
+        if balance == 0 and text.strip(): return text
+        if balance < 0: print("Erro: Parênteses fechados demais."); text=""; balance=0; first=True
+        first = False
+
 if __name__ == "__main__":
-    
-    print("\n" + "="*40)
-    print("   COMPILADOR LISP (VERSÃO FINAL)")
-    print("="*40)
-    print("1. Digitar código no terminal")
-    print("2. Ler de arquivo")
-    
-    opt = input("Opção: ").strip()
-    codigo = ""
-    
-    if opt == '1':
-        print("Digite o código. 'FIM' para terminar.")
-        while True:
-            line = input()
-            if line.strip() == 'FIM': break
-            codigo += line + "\n"
-    elif opt == '2':
-        name = input("Nome do arquivo (ex: lisp.txt): ").strip()
-        try:
-            with open(name, 'r') as f: codigo = f.read()
-        except: print("Erro ao ler arquivo."); sys.exit()
 
-    if codigo.strip():
-        print("\n1. CÓDIGO FONTE:\n", codigo)
-        try:
-            # 1. Parse (Análise Sintática)
-            ast = run_parser(codigo)
-            if not ast:
-                print("Erro: Nenhuma árvore gerada. Verifique a sintaxe.")
-                sys.exit()
-                
-            print("\n2. ÁRVORE (AST):")
-            for node in ast: print(f"  {node}")
-            
-            # 2. Geração de Código
-            gen = CodeGenerator()
-            gen.generate(ast)
-            gen.dump_to_file("programa.bin")
-            
-            # 3. Execução (VM)
-            vm = VirtualMachine()
-            vm.run("programa.bin")
-            
-        except Exception as e:
-            print(f"\n[ERRO DE EXECUÇÃO] {e}")
+    def lisp_str(val):
+        if val is None:
+            return 'nil'
+        if isinstance(val, tuple):
+            elems = []
+            while isinstance(val, tuple):
+                elems.append(lisp_str(val[0]))
+                val = val[1]
+            if val is not None:
+                elems.append('. ' + lisp_str(val))
+            return '(' + ' '.join(elems) + ')'
+        return str(val)
+
+    vm = VirtualMachine()
+    gen_lbl = 0
+
+    global_ast = []
+
+    print("--- LISP INTERPRETER FINAL ---")
+    
+    while True:
+        code = smart_input()
+        if not code: continue
+        
+        ast = run_parser(code)
+        if not ast:
+            continue
+
+        # guarda apenas defun
+        for node in ast:
+            if isinstance(node, DefunNode):
+                global_ast.append(node)
+
+        # código = defuns + expressão atual
+        program = global_ast + [
+            node for node in ast if not isinstance(node, DefunNode)
+        ]
+
+        gen = CodeGenerator()
+        gen.label_counter = gen_lbl
+        bytecode = gen.generate(program)
+
+
+        gen_lbl = gen.label_counter
+
+        vm.stack = []
+        vm.call_stack = []
+        vm.frames = [{}]
+        vm.pc = 0
+
+        vm.load_code(bytecode)
+        vm.run()
+        
