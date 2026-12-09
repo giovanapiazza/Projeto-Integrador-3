@@ -1,49 +1,45 @@
-# Projeto Integrador 3 - Desenvolvimento de um Interpretador
+# Projeto Integrador III — interpretador Lisp
 
-Este repositorio foi desenvolvido para a disciplina de Projeto Integrador 3, ministrada pela Profa. Dra. Ana Paula, no curso de Engenharia de Computacao da Unipampa.
+Interpretador acadêmico de uma linguagem inspirada em Lisp, desenvolvido na disciplina de Projeto Integrador III do curso de Engenharia de Computação da Unipampa, ministrada pela professora Ana Paula. O projeto usa Python e PLY para transformar texto em tokens, construir a árvore sintática, gerar código e executar instruções em uma máquina virtual de pilha.
 
-O objetivo central e o desenvolvimento incremental de um interpretador funcional, progredindo desde a captura de tokens ate a execucao final do codigo.
+## Etapas
 
-## Integrantes do Grupo
+| Etapa | Código | O que faz |
+| --- | --- | --- |
+| 1. Análise léxica e sintática | [lexer.py](Parte_1/lexer.py), [sintatica.py](Parte_1/sintatica.py) e [interpretador.py](Parte_1/interpretador.py) | Exemplos de tokenização, análise sintática e avaliação de expressões básicas. |
+| 2. Código intermediário | [codigo_intermediario.py](Parte_2/codigo_intermediario.py) | Usa um exemplo embutido para mostrar os tokens, a AST, a análise semântica e o código de três endereços. |
+| 3. Máquina virtual | [final.py](Parte_3/final.py) | Gera instruções para a máquina virtual de pilha e executa expressões no prompt `LISP>`. As funções definidas ficam disponíveis durante a sessão. |
 
-Todos os documentos e codigos foram desenvolvidos de forma colaborativa pelos alunos:
-* Giovana Piazza
-* Luis Maccalli
-* Rodrigo Chaves
-* Samuel Martins
+## Executar
 
-## Tecnologias e Ferramentas
+A partir da raiz do repositório, com Python 3 e um ambiente virtual ativo.
 
-* **Linguagem Principal:** Python 3.x
-* **Ambiente:** Linux/Ubuntu
-* **Conceitos Aplicados:** Linguagens Formais, Automatos, Analise Lexica, Sintatica e Semantica.
+~~~bash
+python -m pip install ply==3.11
+python Parte_3/final.py
+~~~
 
-## Estrutura do Projeto
+Digite uma expressão por vez no prompt.
 
-A organizacao do repositorio reflete as etapas de evolucao do interpretador:
+| Entrada | Resultado |
+| --- | --- |
+| `(+ 2 3)` | `RES: 5` |
+| `(defun identidade (x) x)` | Define a função. |
+| `(identidade 7)` | `RES: 7` |
+| `(eq 2 2)` | `RES: 1` |
 
-| Pasta | Componente | Descricao |
-| :--- | :--- | :--- |
-| **Parte 1** | Lexer e Parser | Transformacao do codigo fonte em tokens e verificacao da gramatica. |
-| **Parte 2** | Codigo Intermediario | Geracao de uma representacao estruturada (AST/Tres Enderecos). |
-| **Parte 3** | Interpretador Final | Integracao total e execucao do programa fonte. |
+O console exibe automaticamente o valor das expressões. Encerre com Ctrl+D no Linux ou macOS.
 
-## Detalhamento das Etapas
+Para experimentar as etapas anteriores.
 
-### Parte 1: Front-end do Compilador
-Nesta fase, focamos na construcao do **Lexer** (analisador lexico), responsavel por ler o fluxo de caracteres e identificar os simbolos da linguagem, e do **Parser** (analisador sintatico), que valida se a sequencia de simbolos respeita as regras gramaticais definidas.
+~~~bash
+python Parte_1/lexer.py
+python Parte_1/interpretador.py
+python Parte_2/codigo_intermediario.py
+~~~
 
-### Parte 2: Sintese de Codigo
-Desenvolvimento do modulo de **Codigo Intermediario**. Esta etapa atua como uma ponte entre o parser e a execucao final, permitindo uma representacao mais abstrata e facilitando futuras otimizacoes ou portabilidade da linguagem.
+O demonstrador `sintatica.py` ainda falha quando executado sozinho porque chama o parser sem inicializar um lexer. Na etapa final, a gramática aceita os exemplos acima, mas rejeita alguns tokens reservados, como `print`. O PLY pode exibir avisos da gramática ao gerar as tabelas de análise.
 
-### Parte 3: Back-end e Execucao
-Implementacao da logica de execucao final. O interpretador percorre a estrutura gerada nas etapas anteriores e realiza as operacoes em tempo de execucao, consolidando o fluxo completo:
-Codigo Fonte -> Tokens -> Arvore Sintatica -> Codigo Intermediario -> Execucao.
+## Equipe
 
-## Como Executar
-
-Para testar o interpretador em qualquer uma das fases, siga os passos abaixo:
-
-1. Certifique-se de ter o Python 3 instalado:
-   ```bash
-   python3 --version
+Giovana Piazza, Luis Maccalli, Rodrigo Chaves e Samuel Martins.
